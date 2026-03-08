@@ -8,16 +8,19 @@ export interface Story {
   id: string;
   headline: string;
   summary: string;
-  leftPerspective: Perspective;
-  rightPerspective: Perspective;
+  imageUrl?: string;
+  leftHeadlines: SourceHeadline[];
+  rightHeadlines: SourceHeadline[];
   redditLeft: RedditComment[];
   redditRight: RedditComment[];
+  redditLeftSummary?: string;
+  redditRightSummary?: string;
 }
 
-export interface Perspective {
-  summary: string;
-  sources: string[];
-  keyQuote?: string;
+export interface SourceHeadline {
+  source: string;
+  headline: string;
+  url?: string;
 }
 
 export interface RedditComment {
@@ -42,6 +45,7 @@ export interface GoogleNewsItem {
   link: string;
   pubDate: string;
   source: string;
+  imageUrl?: string;
 }
 
 export interface RedditPost {

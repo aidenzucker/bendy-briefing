@@ -30,21 +30,22 @@ export async function fetchGoogleNewsHeadlines(): Promise<GoogleNewsItem[]> {
   }
 
   return items.map(
-    (item: {
-      title: string;
-      link: string;
-      pubDate: string;
-      source:
-        | string
-        | { "#text": string; "@_url"?: string };
-    }) => ({
-      title: item.title,
-      link: item.link,
-      pubDate: item.pubDate,
-      source:
-        typeof item.source === "string"
-          ? item.source
-          : item.source?.["#text"] ?? "Unknown",
-    })
+    (item: Record<string, unknown>) => {
+      const source = item.source;
+      const mediaContent = item["media:content"] as
+        | { "@_url"?: string }
+        | undefined;
+
+      return {
+        title: item.title as string,
+        link: item.link as string,
+        pubDate: item.pubDate as string,
+        source:
+          typeof source === "string"
+            ? source
+            : (source as { "#text"?: string })?.["#text"] ?? "Unknown",
+        imageUrl: mediaContent?.["@_url"] ?? undefined,
+      };
+    }
   );
 }

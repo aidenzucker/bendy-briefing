@@ -6,7 +6,32 @@ import type {
 } from "./types";
 import type { RedditTopicData } from "./sources/reddit";
 
-const client = new Anthropic();
+function getClient() {
+  return new Anthropic();
+}
+
+function extractJSON(text: string): string {
+  const match = text.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/);
+  return match ? match[1].trim() : text.trim();
+}
+
+// Classify sources so Claude doesn't put BBC on both sides
+const LEFT_SOURCES = [
+  "The New York Times", "CNN", "MSNBC", "The Washington Post",
+  "NPR", "The Guardian", "AP News", "Associated Press",
+  "PBS", "Vox", "HuffPost", "Politico", "The Atlantic",
+  "NBC News", "ABC News", "CBS News",
+];
+
+const RIGHT_SOURCES = [
+  "Fox News", "The Wall Street Journal", "New York Post",
+  "Daily Wire", "The Daily Caller", "Breitbart",
+  "Washington Examiner", "Washington Times", "Newsmax",
+  "The Federalist", "National Review",
+  "Investor's Business Daily",
+];
+
+// Everything else is "center/other" and won't be assigned to either side
 
 export async function identifyTopics(
   headlines: GoogleNewsItem[]
@@ -15,7 +40,7 @@ export async function identifyTopics(
     .map((h) => `- [${h.source}] ${h.title}`)
     .join("\n");
 
-  const response = await client.messages.create({
+  const response = await getClient().messages.create({
     model: "claude-haiku-4-5-20251001",
     max_tokens: 1024,
     messages: [
@@ -44,7 +69,7 @@ Return exactly 5 topics. Only return valid JSON, no other text.`,
 
   const text =
     response.content[0].type === "text" ? response.content[0].text : "";
-  return JSON.parse(text) as TopicIdentification;
+  return JSON.parse(extractJSON(text)) as TopicIdentification;
 }
 
 export async function generateBriefing(
@@ -53,8 +78,16 @@ export async function generateBriefing(
   redditData: RedditTopicData[],
   date: string
 ): Promise<Briefing> {
-  const headlineList = headlines
-    .map((h) => `- [${h.source}] ${h.title} (${h.pubDate})`)
+  // Pre-classify headlines by source lean for Claude
+  const classifiedHeadlines = headlines.map((h) => {
+    let lean = "center";
+    if (LEFT_SOURCES.some((s) => h.source.includes(s))) lean = "left";
+    else if (RIGHT_SOURCES.some((s) => h.source.includes(s))) lean = "right";
+    return { ...h, lean };
+  });
+
+  const headlineList = classifiedHeadlines
+    .map((h) => `- [${h.lean.toUpperCase()}] [${h.source}] ${h.title} (${h.pubDate})`)
     .join("\n");
 
   const redditSummary = redditData
@@ -69,7 +102,7 @@ export async function generateBriefing(
     })
     .join("\n\n");
 
-  const response = await client.messages.create({
+  const response = await getClient().messages.create({
     model: "claude-haiku-4-5-20251001",
     max_tokens: 4096,
     messages: [
@@ -77,19 +110,25 @@ export async function generateBriefing(
         role: "user",
         content: `You are the editor of "Bendy Briefing," a nonpartisan daily news briefing. Create today's briefing from the raw data below.
 
-For each of the 5 topics, produce:
-1. A neutral, informative headline
-2. A 2-3 sentence objective summary of what happened
-3. A "Left Perspective" summarizing how left-leaning outlets (NYT, CNN, MSNBC, Washington Post) frame it, based on the headlines from those sources
-4. A "Right Perspective" summarizing how right-leaning outlets (Fox News, WSJ, NY Post, Daily Wire) frame it, based on the headlines from those sources
-5. Select the 5 most representative/interesting Reddit comments from left-leaning subreddits
-6. Select the 5 most representative/interesting Reddit comments from right-leaning subreddits
+IMPORTANT SOURCE CLASSIFICATION RULES:
+- Each headline is tagged [LEFT], [RIGHT], or [CENTER] based on the outlet.
+- LEFT sources include: NYT, CNN, MSNBC, Washington Post, NPR, etc.
+- RIGHT sources include: Fox News, WSJ, NY Post, Daily Wire, etc.
+- CENTER sources (BBC, Reuters, AP, etc.) should NOT appear as either left or right headlines. They are for the objective summary only.
+- Never put the same source on both sides.
+- If no LEFT or RIGHT outlet covered a topic, leave that side's headlines as an empty array.
 
-If a perspective or Reddit comments aren't available for a topic, note that briefly.
+For each of the 5 topics, produce:
+1. A neutral, informative headline (your own words)
+2. A 2-3 sentence objective summary of what happened
+3. "leftHeadlines": The actual headlines from LEFT-tagged sources covering this story. Use the exact headline text from the data. Include the source name.
+4. "rightHeadlines": The actual headlines from RIGHT-tagged sources covering this story. Use the exact headline text from the data. Include the source name.
+5. "redditLeft" and "redditRight": Select the 5 most representative Reddit comments from each side (if available)
+6. "redditLeftSummary" and "redditRightSummary": A 1-2 sentence AI summary of the overall sentiment from each side's Reddit comments (if comments are available, otherwise omit)
 
 Today's date: ${date}
 
-HEADLINES FROM ALL SOURCES:
+HEADLINES FROM ALL SOURCES (pre-classified):
 ${headlineList}
 
 IDENTIFIED TOPICS:
@@ -105,27 +144,32 @@ Respond with valid JSON matching this exact schema:
   "stories": [
     {
       "id": "kebab-case-slug",
-      "headline": "Neutral headline",
+      "headline": "Neutral headline in your own words",
       "summary": "2-3 sentence objective summary",
-      "leftPerspective": {
-        "summary": "How left-leaning media frames it",
-        "sources": ["Source1", "Source2"],
-        "keyQuote": "Optional short quote from a headline"
-      },
-      "rightPerspective": {
-        "summary": "How right-leaning media frames it",
-        "sources": ["Source1", "Source2"],
-        "keyQuote": "Optional short quote from a headline"
-      },
+      "leftHeadlines": [
+        { "source": "The New York Times", "headline": "Exact headline from this source" }
+      ],
+      "rightHeadlines": [
+        { "source": "Fox News", "headline": "Exact headline from this source" }
+      ],
       "redditLeft": [
         { "text": "Comment text", "subreddit": "r/politics", "score": 123, "postTitle": "Post title" }
       ],
       "redditRight": [
         { "text": "Comment text", "subreddit": "r/conservative", "score": 456, "postTitle": "Post title" }
-      ]
+      ],
+      "redditLeftSummary": "Brief summary of left Reddit sentiment",
+      "redditRightSummary": "Brief summary of right Reddit sentiment"
     }
   ]
 }
+
+Rules:
+- leftHeadlines must ONLY contain headlines from LEFT-tagged sources
+- rightHeadlines must ONLY contain headlines from RIGHT-tagged sources
+- If no headlines exist for a side, use an empty array []
+- Do NOT fabricate headlines. Only use exact headlines from the input data.
+- If Reddit comments are empty/unavailable, use empty arrays and omit summaries
 
 Only return valid JSON, no other text.`,
       },
@@ -134,5 +178,6 @@ Only return valid JSON, no other text.`,
 
   const text =
     response.content[0].type === "text" ? response.content[0].text : "";
-  return JSON.parse(text) as Briefing;
+  const briefing = JSON.parse(extractJSON(text)) as Briefing;
+  return briefing;
 }
